@@ -51,6 +51,12 @@ namespace CoinRush.Networking
 
             ApplyIdentity();
             ApplyControlState(ControlsEnabled.Value);
+
+            // The host only knows its own name; every other client reports theirs once spawned.
+            if (IsOwner && !IsServer && LobbySessionManager.Instance != null)
+            {
+                SubmitNameRpc(LobbySessionManager.Instance.LocalPlayerName);
+            }
         }
 
         public override void OnNetworkDespawn()
@@ -65,6 +71,21 @@ namespace CoinRush.Networking
             if (!IsServer) return;
             PlayerSlot.Value = slotIndex;
             PlayerName.Value = playerName;
+        }
+
+        [Rpc(SendTo.Server)]
+        private void SubmitNameRpc(string requestedName)
+        {
+            string clean = string.IsNullOrWhiteSpace(requestedName)
+                ? $"Player {PlayerSlot.Value + 1}"
+                : requestedName.Trim();
+            if (clean.Length > 16)
+            {
+                clean = clean.Substring(0, 16);
+            }
+
+            PlayerName.Value = clean;
+            NetworkMatchController.Instance?.ServerUpdatePlayerName(PlayerSlot.Value, clean);
         }
 
         public void ServerSetControlsEnabled(bool enabled)
@@ -101,7 +122,7 @@ namespace CoinRush.Networking
             string pName = PlayerName.Value.ToString();
             if (string.IsNullOrEmpty(pName))
             {
-                pName = slot == 0 ? "Player 1" : "Player 2";
+                pName = $"Player {slot + 1}";
             }
 
             if (_agent != null)

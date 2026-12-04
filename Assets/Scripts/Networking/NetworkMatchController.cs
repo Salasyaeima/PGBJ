@@ -12,8 +12,9 @@ using CoinRush.UI;
 namespace CoinRush.Networking
 {
     /// <summary>
-    /// Host-authoritative NGO match coordinator for online P2P gameplay in CoinRush.
-    /// Replicates scores, server-time deadline, countdown, and match outcome to both peers.
+    /// Host-authoritative NGO match coordinator for online P2P and LAN gameplay in CoinRush.
+    /// Replicates per-slot scores and names (any number of players), server-time deadline,
+    /// countdown, and match outcome to all peers.
     /// </summary>
     public class NetworkMatchController : NetworkBehaviour
     {
@@ -40,18 +41,16 @@ namespace CoinRush.Networking
             new Vector3(0f, 0.55f, -3.5f),
         };
 
-        public readonly NetworkVariable<int> P1Score = new NetworkVariable<int>(0);
-        public readonly NetworkVariable<int> P2Score = new NetworkVariable<int>(0);
-        public readonly NetworkVariable<int> P3Score = new NetworkVariable<int>(0);
-        public readonly NetworkVariable<int> P4Score = new NetworkVariable<int>(0);
+        /// <summary>Score per player slot (index = slot). Grows with the number of connected players.</summary>
+        public readonly NetworkList<int> Scores = new NetworkList<int>();
+
+        /// <summary>Display name per player slot (index = slot).</summary>
+        public readonly NetworkList<FixedString64Bytes> Names = new NetworkList<FixedString64Bytes>();
+
         public readonly NetworkVariable<double> MatchEndServerTime = new NetworkVariable<double>(0d);
         public readonly NetworkVariable<int> MatchStateValue = new NetworkVariable<int>((int)MatchState.Countdown);
         public readonly NetworkVariable<FixedString32Bytes> CountdownBanner = new NetworkVariable<FixedString32Bytes>("3");
         public readonly NetworkVariable<bool> ShowCountdownBanner = new NetworkVariable<bool>(true);
-        public readonly NetworkVariable<FixedString64Bytes> P1Name = new NetworkVariable<FixedString64Bytes>("Player 1");
-        public readonly NetworkVariable<FixedString64Bytes> P2Name = new NetworkVariable<FixedString64Bytes>("Player 2");
-        public readonly NetworkVariable<FixedString64Bytes> P3Name = new NetworkVariable<FixedString64Bytes>("");
-        public readonly NetworkVariable<FixedString64Bytes> P4Name = new NetworkVariable<FixedString64Bytes>("");
 
         public float RemainingTime
         {
@@ -111,14 +110,8 @@ namespace CoinRush.Networking
             if (coinSpawner == null) coinSpawner = FindAnyObjectByType<CoinSpawner>();
             if (audioManager == null) audioManager = FindAnyObjectByType<SynthAudioManager>();
 
-            P1Score.OnValueChanged += OnScoreChanged;
-            P2Score.OnValueChanged += OnScoreChanged;
-            P3Score.OnValueChanged += OnScoreChanged;
-            P4Score.OnValueChanged += OnScoreChanged;
-            P1Name.OnValueChanged += OnNameChanged;
-            P2Name.OnValueChanged += OnNameChanged;
-            P3Name.OnValueChanged += OnNameChanged;
-            P4Name.OnValueChanged += OnNameChanged;
+            Scores.OnListChanged += OnScoresChanged;
+            Names.OnListChanged += OnNamesChanged;
             MatchEndServerTime.OnValueChanged += OnMatchEndTimeChanged;
             MatchStateValue.OnValueChanged += OnMatchStateChanged;
             CountdownBanner.OnValueChanged += OnCountdownChanged;
@@ -150,14 +143,8 @@ namespace CoinRush.Networking
 
         public override void OnNetworkDespawn()
         {
-            P1Score.OnValueChanged -= OnScoreChanged;
-            P2Score.OnValueChanged -= OnScoreChanged;
-            P3Score.OnValueChanged -= OnScoreChanged;
-            P4Score.OnValueChanged -= OnScoreChanged;
-            P1Name.OnValueChanged -= OnNameChanged;
-            P2Name.OnValueChanged -= OnNameChanged;
-            P3Name.OnValueChanged -= OnNameChanged;
-            P4Name.OnValueChanged -= OnNameChanged;
+            Scores.OnListChanged -= OnScoresChanged;
+            Names.OnListChanged -= OnNamesChanged;
             MatchEndServerTime.OnValueChanged -= OnMatchEndTimeChanged;
             MatchStateValue.OnValueChanged -= OnMatchStateChanged;
             CountdownBanner.OnValueChanged -= OnCountdownChanged;
@@ -198,23 +185,24 @@ namespace CoinRush.Networking
                 return;
             }
 
-            switch (playerIndex)
+            if (playerIndex < 0 || playerIndex >= Scores.Count)
             {
-                case 0:
-                    P1Score.Value += amount;
-                    break;
-                case 1:
-                    P2Score.Value += amount;
-                    break;
-                case 2:
-                    P3Score.Value += amount;
-                    break;
-                default:
-                    P4Score.Value += amount;
-                    break;
+                return;
             }
 
+            Scores[playerIndex] = Scores[playerIndex] + amount;
             PlayCoinPickupFxRpc(playerIndex, worldPosition);
+        }
+
+        /// <summary>Called by a player object when its owner reports the name typed in the lobby.</summary>
+        public void ServerUpdatePlayerName(int slot, string playerName)
+        {
+            if (!IsServer || slot < 0 || slot >= Names.Count)
+            {
+                return;
+            }
+
+            Names[slot] = playerName;
         }
 
         [Rpc(SendTo.ClientsAndHost)]
@@ -227,14 +215,7 @@ namespace CoinRush.Networking
                 Destroy(burst.gameObject, 1.5f);
             }
 
-            int localSlot = (NetworkManager.Singleton != null && NetworkManager.Singleton.IsHost) ? 0 : 1;
-            NetworkManager localNm = NetworkManager.Singleton;
-            if (localNm != null && localNm.LocalClient != null && localNm.LocalClient.PlayerObject != null
-                && localNm.LocalClient.PlayerObject.TryGetComponent(out NetworkPlayer localPlayer))
-            {
-                localSlot = localPlayer.PlayerSlot.Value;
-            }
-            GetAudio()?.PlayCoinPickup(collectorSlot == localSlot);
+            GetAudio()?.PlayCoinPickup(collectorSlot == GetLocalSlot());
         }
 
         [Rpc(SendTo.ClientsAndHost)]
@@ -251,12 +232,42 @@ namespace CoinRush.Networking
         }
 
         [Rpc(SendTo.ClientsAndHost)]
-        private void PlayMatchEndFxRpc(int s1, int s2)
+        private void PlayMatchEndFxRpc(int[] finalScores)
         {
-            bool isHost = NetworkManager.Singleton != null && NetworkManager.Singleton.IsHost;
-            int myScore = isHost ? s1 : s2;
-            int otherScore = isHost ? s2 : s1;
-            GetAudio()?.PlayMatchEnd(myScore, otherScore);
+            int localSlot = GetLocalSlot();
+            int myScore = 0;
+            int bestOther = 0;
+            if (finalScores != null)
+            {
+                for (int i = 0; i < finalScores.Length; i++)
+                {
+                    if (i == localSlot) myScore = finalScores[i];
+                    else if (finalScores[i] > bestOther) bestOther = finalScores[i];
+                }
+            }
+            GetAudio()?.PlayMatchEnd(myScore, bestOther);
+        }
+
+        private int GetLocalSlot()
+        {
+            NetworkManager localNm = NetworkManager.Singleton;
+            int slot = (localNm != null && localNm.IsHost) ? 0 : 1;
+            if (localNm != null && localNm.LocalClient != null && localNm.LocalClient.PlayerObject != null
+                && localNm.LocalClient.PlayerObject.TryGetComponent(out NetworkPlayer localPlayer))
+            {
+                slot = localPlayer.PlayerSlot.Value;
+            }
+            return slot;
+        }
+
+        private int[] SnapshotScores()
+        {
+            var result = new int[Scores.Count];
+            for (int i = 0; i < result.Length; i++)
+            {
+                result[i] = Scores[i];
+            }
+            return result;
         }
 
         private void HandleSceneLoadCompleted(string sceneName, LoadSceneMode mode, List<ulong> clientsCompleted, List<ulong> clientsTimedOut)
@@ -302,10 +313,13 @@ namespace CoinRush.Networking
             var clients = NetworkManager.ConnectedClientsIds;
             var actors = new List<Transform>();
 
-            P1Name.Value = ResolveSlotName(0);
-            P2Name.Value = ResolveSlotName(1);
-            P3Name.Value = clients.Count > 2 ? ResolveSlotName(2) : string.Empty;
-            P4Name.Value = clients.Count > 3 ? ResolveSlotName(3) : string.Empty;
+            Scores.Clear();
+            Names.Clear();
+            for (int i = 0; i < clients.Count; i++)
+            {
+                Scores.Add(0);
+                Names.Add(ResolveSlotName(i));
+            }
 
             // Host = slot 0, remaining clients get slots 1, 2, 3, ... in connection order.
             int nextClientSlot = 1;
@@ -347,7 +361,18 @@ namespace CoinRush.Networking
             {
                 return new Vector3(0f, 0.55f, 0f);
             }
-            return spawnPositions[slot % spawnPositions.Length];
+
+            Vector3 basePos = spawnPositions[slot % spawnPositions.Length];
+            int lap = slot / spawnPositions.Length;
+            if (lap == 0)
+            {
+                return basePos;
+            }
+
+            // Beyond the authored points, spread extra players around the arena so they do not stack.
+            float angle = (slot * 137.5f) * Mathf.Deg2Rad;
+            float radius = 1.5f + 0.4f * lap;
+            return new Vector3(basePos.x + Mathf.Cos(angle) * radius * 0.5f, basePos.y, basePos.z + Mathf.Sin(angle) * radius * 0.5f);
         }
 
         private static Quaternion GetSpawnRotation(Vector3 spawnPos)
@@ -369,10 +394,10 @@ namespace CoinRush.Networking
 
         private IEnumerator RunHostedMatchRoutine()
         {
-            P1Score.Value = 0;
-            P2Score.Value = 0;
-            P3Score.Value = 0;
-            P4Score.Value = 0;
+            for (int i = 0; i < Scores.Count; i++)
+            {
+                Scores[i] = 0;
+            }
             MatchStateValue.Value = (int)MatchState.Countdown;
 
             if (coinSpawner != null)
@@ -452,7 +477,7 @@ namespace CoinRush.Networking
                 coinSpawner.StopSpawning();
             }
 
-            PlayMatchEndFxRpc(P1Score.Value, P2Score.Value);
+            PlayMatchEndFxRpc(SnapshotScores());
         }
 
         private void HandleClientDisconnected(ulong clientId)
@@ -486,7 +511,7 @@ namespace CoinRush.Networking
                     _spawnedPlayers[i]?.ServerSetControlsEnabled(false);
                 }
                 coinSpawner?.StopSpawning();
-                PlayMatchEndFxRpc(P1Score.Value, P2Score.Value);
+                PlayMatchEndFxRpc(SnapshotScores());
                 return;
             }
 
@@ -501,8 +526,8 @@ namespace CoinRush.Networking
             }
         }
 
-        private void OnScoreChanged(int _, int __) => UpdateHudScores();
-        private void OnNameChanged(FixedString64Bytes _, FixedString64Bytes __) => UpdateHudScores();
+        private void OnScoresChanged(NetworkListEvent<int> _) => UpdateHudScores();
+        private void OnNamesChanged(NetworkListEvent<FixedString64Bytes> _) => UpdateHudScores();
         private void OnMatchEndTimeChanged(double _, double __) => hud?.UpdateTimer(RemainingTime);
 
         private void OnCountdownChanged(FixedString32Bytes _, FixedString32Bytes current)
@@ -533,9 +558,24 @@ namespace CoinRush.Networking
             ApplyMatchStateHud((MatchState)MatchStateValue.Value);
         }
 
+        private List<GameHUD.ScoreLine> BuildScoreLines()
+        {
+            int count = Mathf.Max(Scores.Count, Names.Count);
+            var lines = new List<GameHUD.ScoreLine>(count);
+            for (int i = 0; i < count; i++)
+            {
+                string name = i < Names.Count ? Names[i].ToString() : string.Empty;
+                if (string.IsNullOrEmpty(name)) name = $"Player {i + 1}";
+                int score = i < Scores.Count ? Scores[i] : 0;
+                lines.Add(new GameHUD.ScoreLine(name, score));
+            }
+            return lines;
+        }
+
         private void UpdateHudScores()
         {
-            hud?.UpdateScores(P1Score.Value, P2Score.Value, P1Name.Value.ToString(), P2Name.Value.ToString());
+            if (hud == null) return;
+            hud.UpdateScoreboard(BuildScoreLines());
         }
 
         private void ApplyMatchStateHud(MatchState state)
@@ -544,31 +584,21 @@ namespace CoinRush.Networking
 
             if (state == MatchState.GameOver)
             {
-                string n1 = P1Name.Value.ToString();
-                string n2 = P2Name.Value.ToString();
-                int s1 = P1Score.Value;
-                int s2 = P2Score.Value;
-                string n3 = P3Name.Value.ToString();
-                string n4 = P4Name.Value.ToString();
-                int s3 = P3Score.Value;
-                int s4 = P4Score.Value;
+                List<GameHUD.ScoreLine> ranked = BuildScoreLines();
+                ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
 
-                int best = s1;
-                string bestName = n1;
-                int bestCount = 1;
-                void Consider(string n, int s, bool present)
+                string headline = "SERI!";
+                if (ranked.Count > 0)
                 {
-                    if (!present) return;
-                    if (s > best) { best = s; bestName = n; bestCount = 1; }
-                    else if (s == best) { bestCount++; }
+                    bool tie = ranked.Count > 1 && ranked[0].Score == ranked[1].Score;
+                    if (!tie)
+                    {
+                        headline = $"{ranked[0].Name.ToUpperInvariant()} MENANG!";
+                    }
                 }
-                Consider(n2, s2, true);
-                Consider(n3, s3, !string.IsNullOrEmpty(n3));
-                Consider(n4, s4, !string.IsNullOrEmpty(n4));
 
-                string headline = bestCount > 1 ? "SERI!" : $"{bestName.ToUpperInvariant()} MENANG!";
                 hud.HideCountdown();
-                hud.ShowResult(headline, n1, s1, n2, s2);
+                hud.ShowResult(headline, ranked);
             }
             else
             {

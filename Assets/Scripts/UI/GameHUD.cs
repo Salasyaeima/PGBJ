@@ -85,6 +85,66 @@ namespace CoinRush.UI
             }
         }
 
+        public readonly struct ScoreLine
+        {
+            public readonly string Name;
+            public readonly int Score;
+
+            public ScoreLine(string name, int score)
+            {
+                Name = name;
+                Score = score;
+            }
+        }
+
+        /// <summary>
+        /// Shows any number of players. Up to two players use the original two score labels;
+        /// more players are listed one per line in the first label.
+        /// </summary>
+        public void UpdateScoreboard(System.Collections.Generic.IReadOnlyList<ScoreLine> lines)
+        {
+            if (lines == null)
+            {
+                return;
+            }
+
+            if (lines.Count <= 2)
+            {
+                string first = lines.Count > 0 ? $"{lines[0].Name}: {lines[0].Score}" : string.Empty;
+                string second = lines.Count > 1 ? $"{lines[1].Name}: {lines[1].Score}" : string.Empty;
+                if (player1ScoreText != null) player1ScoreText.text = first;
+                if (player2ScoreText != null) player2ScoreText.text = second;
+                return;
+            }
+
+            var rows = new string[lines.Count];
+            for (int i = 0; i < lines.Count; i++)
+            {
+                rows[i] = $"{lines[i].Name}: {lines[i].Score}";
+            }
+
+            if (player1ScoreText != null) player1ScoreText.text = string.Join("\n", rows);
+            if (player2ScoreText != null) player2ScoreText.text = string.Empty;
+        }
+
+        /// <summary>Result panel for any number of players; <paramref name="ranked"/> is best score first.</summary>
+        public void ShowResult(string headline, System.Collections.Generic.IReadOnlyList<ScoreLine> ranked)
+        {
+            ScoreLine a = ranked != null && ranked.Count > 0 ? ranked[0] : new ScoreLine(string.Empty, 0);
+            ScoreLine b = ranked != null && ranked.Count > 1 ? ranked[1] : new ScoreLine(string.Empty, 0);
+            ShowResult(headline, a.Name, a.Score, b.Name, b.Score);
+
+            if (ranked != null && ranked.Count > 2 && resultSummaryText != null)
+            {
+                var rows = new string[ranked.Count];
+                for (int i = 0; i < ranked.Count; i++)
+                {
+                    rows[i] = $"{i + 1}. {ranked[i].Name}: {ranked[i].Score} Koin";
+                }
+                resultSummaryText.text = string.Join("\n", rows);
+            }
+        }
+
         public void UpdateTimer(float secondsRemaining)
         {
             if (timerText == null)

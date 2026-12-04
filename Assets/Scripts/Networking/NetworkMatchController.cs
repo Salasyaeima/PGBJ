@@ -32,17 +32,26 @@ namespace CoinRush.Networking
         [SerializeField] private SynthAudioManager audioManager;
 
         [Header("Spawn Points")]
-        [SerializeField] private Vector3 player1SpawnPos = new Vector3(-4.5f, 0.55f, 0f);
-        [SerializeField] private Vector3 player2SpawnPos = new Vector3(4.5f, 0.55f, 0f);
+        [SerializeField] private Vector3[] spawnPositions = new Vector3[]
+        {
+            new Vector3(-4.5f, 0.55f, 0f),
+            new Vector3(4.5f, 0.55f, 0f),
+            new Vector3(0f, 0.55f, 3.5f),
+            new Vector3(0f, 0.55f, -3.5f),
+        };
 
         public readonly NetworkVariable<int> P1Score = new NetworkVariable<int>(0);
         public readonly NetworkVariable<int> P2Score = new NetworkVariable<int>(0);
+        public readonly NetworkVariable<int> P3Score = new NetworkVariable<int>(0);
+        public readonly NetworkVariable<int> P4Score = new NetworkVariable<int>(0);
         public readonly NetworkVariable<double> MatchEndServerTime = new NetworkVariable<double>(0d);
         public readonly NetworkVariable<int> MatchStateValue = new NetworkVariable<int>((int)MatchState.Countdown);
         public readonly NetworkVariable<FixedString32Bytes> CountdownBanner = new NetworkVariable<FixedString32Bytes>("3");
         public readonly NetworkVariable<bool> ShowCountdownBanner = new NetworkVariable<bool>(true);
         public readonly NetworkVariable<FixedString64Bytes> P1Name = new NetworkVariable<FixedString64Bytes>("Player 1");
         public readonly NetworkVariable<FixedString64Bytes> P2Name = new NetworkVariable<FixedString64Bytes>("Player 2");
+        public readonly NetworkVariable<FixedString64Bytes> P3Name = new NetworkVariable<FixedString64Bytes>("");
+        public readonly NetworkVariable<FixedString64Bytes> P4Name = new NetworkVariable<FixedString64Bytes>("");
 
         public float RemainingTime
         {
@@ -104,8 +113,12 @@ namespace CoinRush.Networking
 
             P1Score.OnValueChanged += OnScoreChanged;
             P2Score.OnValueChanged += OnScoreChanged;
+            P3Score.OnValueChanged += OnScoreChanged;
+            P4Score.OnValueChanged += OnScoreChanged;
             P1Name.OnValueChanged += OnNameChanged;
             P2Name.OnValueChanged += OnNameChanged;
+            P3Name.OnValueChanged += OnNameChanged;
+            P4Name.OnValueChanged += OnNameChanged;
             MatchEndServerTime.OnValueChanged += OnMatchEndTimeChanged;
             MatchStateValue.OnValueChanged += OnMatchStateChanged;
             CountdownBanner.OnValueChanged += OnCountdownChanged;
@@ -139,8 +152,12 @@ namespace CoinRush.Networking
         {
             P1Score.OnValueChanged -= OnScoreChanged;
             P2Score.OnValueChanged -= OnScoreChanged;
+            P3Score.OnValueChanged -= OnScoreChanged;
+            P4Score.OnValueChanged -= OnScoreChanged;
             P1Name.OnValueChanged -= OnNameChanged;
             P2Name.OnValueChanged -= OnNameChanged;
+            P3Name.OnValueChanged -= OnNameChanged;
+            P4Name.OnValueChanged -= OnNameChanged;
             MatchEndServerTime.OnValueChanged -= OnMatchEndTimeChanged;
             MatchStateValue.OnValueChanged -= OnMatchStateChanged;
             CountdownBanner.OnValueChanged -= OnCountdownChanged;
@@ -181,13 +198,20 @@ namespace CoinRush.Networking
                 return;
             }
 
-            if (playerIndex == 0)
+            switch (playerIndex)
             {
-                P1Score.Value += amount;
-            }
-            else
-            {
-                P2Score.Value += amount;
+                case 0:
+                    P1Score.Value += amount;
+                    break;
+                case 1:
+                    P2Score.Value += amount;
+                    break;
+                case 2:
+                    P3Score.Value += amount;
+                    break;
+                default:
+                    P4Score.Value += amount;
+                    break;
             }
 
             PlayCoinPickupFxRpc(playerIndex, worldPosition);
@@ -204,6 +228,12 @@ namespace CoinRush.Networking
             }
 
             int localSlot = (NetworkManager.Singleton != null && NetworkManager.Singleton.IsHost) ? 0 : 1;
+            NetworkManager localNm = NetworkManager.Singleton;
+            if (localNm != null && localNm.LocalClient != null && localNm.LocalClient.PlayerObject != null
+                && localNm.LocalClient.PlayerObject.TryGetComponent(out NetworkPlayer localPlayer))
+            {
+                localSlot = localPlayer.PlayerSlot.Value;
+            }
             GetAudio()?.PlayCoinPickup(collectorSlot == localSlot);
         }
 
@@ -270,50 +300,64 @@ namespace CoinRush.Networking
             _spawnedPlayers.Clear();
 
             var clients = NetworkManager.ConnectedClientsIds;
-            Transform actor1 = null;
-            Transform actor2 = null;
+            var actors = new List<Transform>();
 
-            string p1NameStr = LobbySessionManager.Instance != null
-                ? LobbySessionManager.Instance.GetPlayerDisplayNameBySlot(0)
-                : "Player 1";
-            string p2NameStr = LobbySessionManager.Instance != null
-                ? LobbySessionManager.Instance.GetPlayerDisplayNameBySlot(1)
-                : "Player 2";
+            P1Name.Value = ResolveSlotName(0);
+            P2Name.Value = ResolveSlotName(1);
+            P3Name.Value = clients.Count > 2 ? ResolveSlotName(2) : string.Empty;
+            P4Name.Value = clients.Count > 3 ? ResolveSlotName(3) : string.Empty;
 
-            P1Name.Value = p1NameStr;
-            P2Name.Value = p2NameStr;
-
-            int slotCounter = 0;
+            // Host = slot 0, remaining clients get slots 1, 2, 3, ... in connection order.
+            int nextClientSlot = 1;
             for (int i = 0; i < clients.Count; i++)
             {
                 ulong clientId = clients[i];
-                int slot = (clientId == NetworkManager.ServerClientId) ? 0 : Mathf.Max(1, slotCounter);
-                if (clientId != NetworkManager.ServerClientId)
-                {
-                    slotCounter++;
-                }
-                else
-                {
-                    slotCounter = Mathf.Max(slotCounter, 1);
-                }
+                int slot = (clientId == NetworkManager.ServerClientId) ? 0 : nextClientSlot++;
 
-                Vector3 spawnPos = slot == 0 ? player1SpawnPos : player2SpawnPos;
-                Quaternion spawnRot = Quaternion.LookRotation(slot == 0 ? Vector3.right : Vector3.left, Vector3.up);
+                Vector3 spawnPos = GetSpawnPosition(slot);
+                Quaternion spawnRot = GetSpawnRotation(spawnPos);
 
                 NetworkPlayer np = Instantiate(networkPlayerPrefab, spawnPos, spawnRot);
                 np.NetworkObject.SpawnAsPlayerObject(clientId, true);
-                np.ServerConfigure(slot, slot == 0 ? p1NameStr : p2NameStr);
+                np.ServerConfigure(slot, ResolveSlotName(slot));
                 np.ServerSetControlsEnabled(false);
 
                 _spawnedPlayers.Add(np);
-                if (slot == 0) actor1 = np.transform;
-                else actor2 = np.transform;
+                actors.Add(np.transform);
             }
 
             if (coinSpawner != null)
             {
-                coinSpawner.SetTrackedActors(actor1, actor2);
+                coinSpawner.SetTrackedActors(actors);
             }
+        }
+
+        private string ResolveSlotName(int slot)
+        {
+            if (slot < 2 && LobbySessionManager.Instance != null)
+            {
+                return LobbySessionManager.Instance.GetPlayerDisplayNameBySlot(slot);
+            }
+            return $"Player {slot + 1}";
+        }
+
+        private Vector3 GetSpawnPosition(int slot)
+        {
+            if (spawnPositions == null || spawnPositions.Length == 0)
+            {
+                return new Vector3(0f, 0.55f, 0f);
+            }
+            return spawnPositions[slot % spawnPositions.Length];
+        }
+
+        private static Quaternion GetSpawnRotation(Vector3 spawnPos)
+        {
+            Vector3 toCenter = new Vector3(-spawnPos.x, 0f, -spawnPos.z);
+            if (toCenter.sqrMagnitude < 0.0001f)
+            {
+                toCenter = Vector3.right;
+            }
+            return Quaternion.LookRotation(toCenter.normalized, Vector3.up);
         }
 
         private void StartHostedMatchRoutine()
@@ -327,6 +371,8 @@ namespace CoinRush.Networking
         {
             P1Score.Value = 0;
             P2Score.Value = 0;
+            P3Score.Value = 0;
+            P4Score.Value = 0;
             MatchStateValue.Value = (int)MatchState.Countdown;
 
             if (coinSpawner != null)
@@ -340,9 +386,8 @@ namespace CoinRush.Networking
                 NetworkPlayer np = _spawnedPlayers[i];
                 if (np == null) continue;
                 np.ServerSetControlsEnabled(false);
-                bool isSlot0 = np.PlayerSlot.Value == 0;
-                Vector3 pos = isSlot0 ? player1SpawnPos : player2SpawnPos;
-                Quaternion rot = Quaternion.LookRotation(isSlot0 ? Vector3.right : Vector3.left, Vector3.up);
+                Vector3 pos = GetSpawnPosition(np.PlayerSlot.Value);
+                Quaternion rot = GetSpawnRotation(pos);
                 np.TeleportOwnerRpc(pos, rot);
             }
 
@@ -415,6 +460,17 @@ namespace CoinRush.Networking
             if (IsServer)
             {
                 if (clientId == NetworkManager.ServerClientId || MatchStateValue.Value == (int)MatchState.GameOver)
+                {
+                    return;
+                }
+
+                // With more than 2 players the match continues as long as 2+ peers remain.
+                int remaining = 0;
+                foreach (ulong id in NetworkManager.ConnectedClientsIds)
+                {
+                    if (id != clientId) remaining++;
+                }
+                if (remaining >= 2)
                 {
                     return;
                 }
@@ -492,9 +548,25 @@ namespace CoinRush.Networking
                 string n2 = P2Name.Value.ToString();
                 int s1 = P1Score.Value;
                 int s2 = P2Score.Value;
-                string headline = s1 > s2
-                    ? $"{n1.ToUpperInvariant()} MENANG!"
-                    : (s2 > s1 ? $"{n2.ToUpperInvariant()} MENANG!" : "SERI!");
+                string n3 = P3Name.Value.ToString();
+                string n4 = P4Name.Value.ToString();
+                int s3 = P3Score.Value;
+                int s4 = P4Score.Value;
+
+                int best = s1;
+                string bestName = n1;
+                int bestCount = 1;
+                void Consider(string n, int s, bool present)
+                {
+                    if (!present) return;
+                    if (s > best) { best = s; bestName = n; bestCount = 1; }
+                    else if (s == best) { bestCount++; }
+                }
+                Consider(n2, s2, true);
+                Consider(n3, s3, !string.IsNullOrEmpty(n3));
+                Consider(n4, s4, !string.IsNullOrEmpty(n4));
+
+                string headline = bestCount > 1 ? "SERI!" : $"{bestName.ToUpperInvariant()} MENANG!";
                 hud.HideCountdown();
                 hud.ShowResult(headline, n1, s1, n2, s2);
             }

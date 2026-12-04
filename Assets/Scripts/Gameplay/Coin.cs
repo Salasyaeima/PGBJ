@@ -54,6 +54,8 @@ namespace CoinRush.Gameplay
             }
         }
 
+        public void SetValue(int v) { value = v; }
+
         private void Update()
         {
             if (visualRoot == null)

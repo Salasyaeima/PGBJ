@@ -208,6 +208,24 @@ namespace CoinRush.Networking
             return nm.StartHost();
         }
 
+        /// <summary>
+        /// LAN host without a player cap: listens on all interfaces so other machines on the
+        /// local network can connect to this machine's LAN IP.
+        /// </summary>
+        public bool StartDirectHostUnlimited(string playerName, ushort port = 7777)
+        {
+            IsOfflineVsAIMode = false;
+            LocalPlayerName = SanitizeName(playerName, "Player 1");
+            NetworkManager nm = NetworkManager.Singleton;
+            if (nm == null) return false;
+
+            if (nm.NetworkConfig.NetworkTransport is UnityTransport utp)
+            {
+                utp.SetConnectionData("0.0.0.0", port, "0.0.0.0");
+            }
+            return nm.StartHost();
+        }
+
         public bool StartDirectClient(string playerName, string ip = "127.0.0.1", ushort port = 7777)
         {
             IsOfflineVsAIMode = false;
@@ -215,9 +233,10 @@ namespace CoinRush.Networking
             NetworkManager nm = NetworkManager.Singleton;
             if (nm == null) return false;
 
+            string targetIp = string.IsNullOrWhiteSpace(ip) ? "127.0.0.1" : ip.Trim();
             if (nm.NetworkConfig.NetworkTransport is UnityTransport utp)
             {
-                utp.SetConnectionData(ip, port);
+                utp.SetConnectionData(targetIp, port);
             }
             return nm.StartClient();
         }

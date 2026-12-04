@@ -52,6 +52,16 @@ namespace CoinRush.Gameplay
             if (actor2 != null) _trackedActors.Add(actor2);
         }
 
+        public void SetTrackedActors(IReadOnlyList<Transform> actors)
+        {
+            _trackedActors.Clear();
+            if (actors == null) return;
+            for (int i = 0; i < actors.Count; i++)
+            {
+                if (actors[i] != null) _trackedActors.Add(actors[i]);
+            }
+        }
+
         public void BeginSpawning(int initialCount)
         {
             if (IsNetworkListening && !NetworkManager.Singleton.IsServer)
@@ -168,6 +178,7 @@ namespace CoinRush.Gameplay
                     netObj.Spawn(true);
                 }
                 netCoin.Initialize(this, null);
+                netCoin.SetValue(Random.Range(1, 4));
                 _activeCoins.Add(netCoin);
                 return true;
             }
@@ -176,6 +187,7 @@ namespace CoinRush.Gameplay
             coin.transform.SetPositionAndRotation(spawnPos, Quaternion.identity);
             coin.gameObject.SetActive(true);
             coin.Initialize(this, _gameManager);
+            coin.SetValue(Random.Range(1, 4));
             _activeCoins.Add(coin);
             return true;
         }
